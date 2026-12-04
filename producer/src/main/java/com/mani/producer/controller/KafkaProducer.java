@@ -1,11 +1,16 @@
 package com.mani.producer.controller;
 
 
+import com.mani.producer.entity.Order;
 import com.mani.producer.model.OrderRequest;
+import com.mani.producer.model.OrderStatusResponse;
+import com.mani.producer.model.StatusChangeRequest;
 import com.mani.producer.service.OrderService;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -30,6 +35,16 @@ public class KafkaProducer {
         orderService.createOrder(request);
         log.info("Order created successfully");
         return ResponseEntity.ok().body("Order created");
+    }
+
+    @PatchMapping("/orders/{orderId}/status")
+    public ResponseEntity<OrderStatusResponse> changeStatus(
+            @PathVariable String orderId,
+            @Valid @RequestBody StatusChangeRequest request
+    ) {
+        log.info("Status change requested for order {}: {}", orderId, request.status());
+        Order order = orderService.changeStatus(orderId, request.status());
+        return ResponseEntity.ok(new OrderStatusResponse(order.getOrderId(), order.getStatus(), order.getVersion()));
     }
 
 }

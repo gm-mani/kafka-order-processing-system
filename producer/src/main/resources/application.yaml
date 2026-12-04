@@ -1,6 +1,9 @@
 spring:
   application:
     name: producer
+  web:
+    error:
+      include-message: always
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/orders_db}
     username: ${DB_USER:postgres}

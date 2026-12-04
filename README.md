@@ -15,14 +15,14 @@ An event-driven order pipeline built with Spring Boot and Apache Kafka. The focu
 
 ```mermaid
 flowchart LR
-    C[Client] -->|POST /api/createOrder| P[Producer service]
+    C[Client] -->|POST /api/createOrder<br/>PATCH /api/orders/id/status| P[Producer service]
     P -->|one transaction| DB1[(orders_db<br/>orders + outbox_events)]
     R[Outbox relay<br/>FOR UPDATE SKIP LOCKED] -->|poll PENDING rows| DB1
     R -->|Avro, key = orderId| K[(Kafka 4.1<br/>KRaft)]
     SR[Schema Registry] -.schema check.- R
     K --> CS[Consumer service]
     SR -.schema lookup.- CS
-    CS -->|event_id primary key| DB2[(processing_db<br/>processed_events)]
+CS -->|dedupe + version guard| DB2[(processing_db<br/>processed_events<br/>order_projection)]
     CS -->|on failure| RT[retry-1000 → retry-2000]
     RT -->|still failing| DLT[orders-topic-dlt]
 ```
@@ -65,8 +65,20 @@ To try it, send an order with `"orderId": "poison"`.
 ### 7. Database migrations
 Both services use **Flyway** migrations, and Hibernate runs with `ddl-auto: validate`. The schema is versioned in git and never generated at runtime.
 
-### 8. Ordering
-Every event is keyed by `orderId`. All events for one order land on the same partition and are read in order. The `orders-topic` has 3 partitions.
+### 8. Order lifecycle and ordering
+Orders move through a small state machine: `CREATED → CONFIRMED → SHIPPED`, and `CREATED` or `CONFIRMED → CANCELLED`. Any other move returns `409 Conflict`.
+
+```bash
+curl -X PATCH http://localhost:8080/api/orders/order-1/status \
+  -H "Content-Type: application/json" -d '{"status":"CONFIRMED"}'
+```
+
+- Every change bumps `orders.version` and writes an outbox row carrying that version, in the same transaction. The row is locked (`SELECT ... FOR UPDATE`) so two concurrent changes cannot both win.
+- Every event is keyed by `orderId`, so all events for one order land on the same partition (3 partitions in total).
+- **Ordering is not guaranteed end to end.** Non-blocking retry topics take a failed event out of the partition, so a newer event can be processed first. The consumer therefore keeps a read model, `order_projection(order_id, status, last_version)`, and applies an event only if its version is greater than `last_version`. A late or retried older event is logged as stale and skipped.
+- The dedupe insert into `processed_events` and the projection update run in one transaction, so an event is either fully applied or not at all.
+
+Try it: `bash scripts/demo-lifecycle.sh` (Linux, macOS) or `powershell -ExecutionPolicy Bypass -File scripts/demo-lifecycle.ps1` (Windows). Both end with the projection at `SHIPPED`, `last_version = 3`.
 
 ---
 
@@ -93,7 +105,7 @@ Every event is keyed by `orderId`. All events for one order land on the same par
 ├── consumer/            Kafka listener, idempotency table, retry + DLT       (port 8082)
 ├── docker/postgres/     init.sql (creates processing_db next to orders_db)
 ├── monitoring/          prometheus.yml
-├── scripts/             check-schema-compat.sh + an example breaking schema
+├── scripts/             check-schema-compat.sh, demo-lifecycle.sh/.ps1, an example breaking schema
 ├── docs/                schema-evolution.md, images
 ├── docker-compose.yaml  local infrastructure
 └── pom.xml              parent POM (modules + pinned versions)
@@ -182,8 +194,9 @@ mvn verify
 
 GitHub Actions runs `mvn verify` for the producer and the consumer in parallel, each against a real Postgres 17 service container and a Kafka broker.
 
-Unit tests cover the relay's main paths: a successful publish, parking after max retries, a Kafka outage that does not use up retries, and an unreadable payload that is parked without blocking the next row.
+Unit tests cover the relay's main paths: a successful publish, parking after max retries, a Kafka outage that does not use up retries, and an unreadable payload that is parked without blocking the next row. They also cover the order state machine and status changes.
 
+The consumer's `OrderEventHandlerTest` runs against the real `processing_db`: events applied in order, an older version arriving after a newer one (skipped), and the same `event_id` delivered twice (one effect).
 ---
 
 ## Author

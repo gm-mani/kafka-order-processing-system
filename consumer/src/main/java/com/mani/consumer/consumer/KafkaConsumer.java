@@ -1,10 +1,9 @@
 package com.mani.consumer.consumer;
 
-import com.mani.consumer.repository.ProcessedOrderRepository;
+import com.mani.consumer.service.OrderEventHandler;
 import com.mani.kafka.avro.OrderCreatedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.annotation.BackOff;
 import org.springframework.kafka.annotation.DltHandler;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -19,7 +18,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class KafkaConsumer {
 
-    private final ProcessedOrderRepository repository;
+    private final OrderEventHandler handler;
 
     // NOTE on attempts = "3": this means 1 initial attempt + 2 retries (not 3 retries).
     @RetryableTopic(
@@ -28,39 +27,32 @@ public class KafkaConsumer {
             autoCreateTopics = "true"
     )
     @KafkaListener(topics = "orders-topic", groupId = "orders-group")
-    public void consume(OrderCreatedEvent order,
+    public void consume(OrderCreatedEvent event,
                         Acknowledgment acknowledgment,
                         @Header(KafkaHeaders.RECEIVED_PARTITION) int partition,
                         @Header(KafkaHeaders.OFFSET) long offset) {
 
-        if ("poison".contentEquals(order.getOrderId())) {
-            throw new RuntimeException("cannot process this order: " + order.getOrderId());
+        if ("poison".contentEquals(event.getOrderId())) {
+            throw new RuntimeException("cannot process this order: " + event.getOrderId());
         }
 
-        try {
-            log.info("Instance received order [{}] currency [{}] from partition [{}] offset [{}]",
-                    order.getOrderId(), order.getCurrency(), partition, offset);
+        log.info("Received {} v{} for order [{}] from partition [{}] offset [{}]",
+                event.getEventType(), event.getVersion(), event.getOrderId(), partition, offset);
 
-            repository.insertOrder(order.getEventId().toString(), order.getOrderId().toString());
-            log.info("Order is marked processed: {}", order.getOrderId());
+        OrderEventHandler.Result result = handler.handle(event);
 
-            acknowledgment.acknowledge();
-            log.info("Order processed and offset committed: {}", order.getOrderId());
-
-        } catch (DataIntegrityViolationException exception) {
-            log.info("Duplicate — order already processed, skipping: {}", order.getOrderId());
-            acknowledgment.acknowledge();
-        }
+        acknowledgment.acknowledge();
+        log.info("Event {} for order {} handled as {}, offset committed",
+                event.getEventId(), event.getOrderId(), result);
     }
 
     @DltHandler
-    public void handleDlt(OrderCreatedEvent order,
+    public void handleDlt(OrderCreatedEvent event,
                           @Header(KafkaHeaders.RECEIVED_PARTITION) int partition,
                           @Header(KafkaHeaders.OFFSET) long offset) {
 
         log.error("DLT: message parked for investigation — partition [{}] offset [{}]", partition, offset);
-        log.error("DLT: poison order [orderId={}, eventId={}, product={}] — requires manual review",
-                order.getOrderId(), order.getEventId(), order.getProductName());
-
+        log.error("DLT: order [orderId={}, eventId={}, type={}, version={}] — requires manual review",
+                event.getOrderId(), event.getEventId(), event.getEventType(), event.getVersion());
     }
 }

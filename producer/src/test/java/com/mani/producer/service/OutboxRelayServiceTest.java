@@ -2,14 +2,16 @@ package com.mani.producer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mani.kafka.avro.OrderCreatedEvent;
+import com.mani.kafka.avro.OrderEventType;
 import com.mani.producer.config.KafkaTopicConfig;
 import com.mani.producer.entity.OutboxEvent;
 import com.mani.producer.entity.OutboxStatus;
-import com.mani.producer.model.OrderCreatedPayload;
+import com.mani.producer.model.OrderEventPayload;
 import com.mani.producer.repository.OutboxRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -48,7 +50,7 @@ class OutboxRelayServiceTest {
         e.setEventId(eventId);
         e.setAggregateId(orderId);
         e.setEventType("ORDER_CREATED");
-        e.setPayload(objectMapper.writeValueAsString(OrderCreatedPayload.builder()
+        e.setPayload(objectMapper.writeValueAsString(OrderEventPayload.builder()
                 .eventId(eventId).orderId(orderId).productName("Laptop")
                 .price("999.99").currency("INR").build()));
         e.setStatus(OutboxStatus.PENDING);
@@ -135,4 +137,37 @@ class OutboxRelayServiceTest {
         assertThat(good.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
         verify(kafkaTemplate, never()).send(eq(KafkaTopicConfig.TOPIC_NAME), eq("o-1"), any(OrderCreatedEvent.class));
     }
+
+    @Test
+    void statusEventCarriesItsTypeAndVersionIntoAvro() throws Exception {
+        OutboxEvent e = row(1, "o-1");
+        e.setEventType("ORDER_SHIPPED");
+        e.setPayload(objectMapper.writeValueAsString(OrderEventPayload.builder()
+                .eventId("evt-1").orderId("o-1").productName("Laptop").price("999.99").currency("INR")
+                .eventType("ORDER_SHIPPED").version(3L).build()));
+        when(outboxRepository.lockNextBatch(20)).thenReturn(List.of(e));
+        sendSucceeds("o-1");
+
+        relay.publishBatch();
+
+        ArgumentCaptor<OrderCreatedEvent> sent = ArgumentCaptor.forClass(OrderCreatedEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopicConfig.TOPIC_NAME), eq("o-1"), sent.capture());
+        assertThat(sent.getValue().getEventType()).isEqualTo(OrderEventType.ORDER_SHIPPED);
+        assertThat(sent.getValue().getVersion()).isEqualTo(3L);
+    }
+
+    @Test
+    void preDay4PayloadWithoutTypeOrVersion_defaultsToCreatedVersion1() throws Exception {
+        OutboxEvent e = row(1, "o-1"); // built without eventType and version, like rows written before Day 4
+        when(outboxRepository.lockNextBatch(20)).thenReturn(List.of(e));
+        sendSucceeds("o-1");
+
+        relay.publishBatch();
+
+        ArgumentCaptor<OrderCreatedEvent> sent = ArgumentCaptor.forClass(OrderCreatedEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopicConfig.TOPIC_NAME), eq("o-1"), sent.capture());
+        assertThat(sent.getValue().getEventType()).isEqualTo(OrderEventType.ORDER_CREATED);
+        assertThat(sent.getValue().getVersion()).isEqualTo(1L);
+    }
+
 }

@@ -4,8 +4,11 @@ package com.mani.producer.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mani.producer.entity.Order;
+import com.mani.producer.entity.OrderStatus;
 import com.mani.producer.entity.OutboxEvent;
 import com.mani.producer.entity.OutboxStatus;
+import com.mani.producer.exception.InvalidStatusTransitionException;
+import com.mani.producer.exception.OrderNotFoundException;
 import com.mani.producer.model.OrderRequest;
 import com.mani.producer.repository.OrderRepository;
 import com.mani.producer.repository.OutboxRepository;
@@ -16,6 +19,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,7 +54,8 @@ public class OrderServiceTest {
 
         assertThat(savedOrder.getOrderId()).isEqualTo("o-1");
         assertThat(savedOrder.getPrice()).isEqualByComparingTo("999.99");
-        assertThat(savedOrder.getStatus()).isEqualTo("CREATED");
+        assertThat(savedOrder.getStatus()).isEqualTo(OrderStatus.CREATED);
+        assertThat(savedOrder.getVersion()).isEqualTo(1);
 
         assertThat(savedOutbox.getAggregateId()).isEqualTo("o-1");
         assertThat(savedOutbox.getEventType()).isEqualTo("ORDER_CREATED");
@@ -61,6 +67,7 @@ public class OrderServiceTest {
                 .asText();
         assertThat(eventIdInPayload).isEqualTo(savedOutbox.getEventId());
         assertThat(objectMapper.readTree(savedOutbox.getPayload()).get("currency").asText()).isEqualTo("INR");
+        assertThat(objectMapper.readTree(savedOutbox.getPayload()).get("version").asLong()).isEqualTo(1);
 
     }
 
@@ -76,6 +83,63 @@ public class OrderServiceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasCauseInstanceOf(JsonProcessingException.class);
 
+        verify(outboxRepository, never()).save(any());
+    }
+
+
+    private Order existingOrder(String id, OrderStatus status, long version) {
+        Order order = new Order();
+        order.setOrderId(id);
+        order.setProductName("Laptop");
+        order.setPrice(new BigDecimal("999.99"));
+        order.setStatus(status);
+        order.setVersion(version);
+        order.setCreatedAt(LocalDateTime.now());
+        return order;
+    }
+
+    @Test
+    void changeStatus_bumpsVersion_andWritesOutboxRowWithThatVersion() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        OrderService service = new OrderService(orderRepository, outboxRepository, objectMapper);
+        when(orderRepository.findByIdForUpdate("o-1"))
+                .thenReturn(Optional.of(existingOrder("o-1", OrderStatus.CREATED, 1)));
+
+        Order result = service.changeStatus("o-1", OrderStatus.CONFIRMED);
+
+        assertThat(result.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(result.getVersion()).isEqualTo(2);
+
+        ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxRepository).save(outboxCaptor.capture());
+        OutboxEvent row = outboxCaptor.getValue();
+        assertThat(row.getEventType()).isEqualTo("ORDER_CONFIRMED");
+        assertThat(row.getAggregateId()).isEqualTo("o-1");
+        assertThat(objectMapper.readTree(row.getPayload()).get("version").asLong()).isEqualTo(2);
+        assertThat(objectMapper.readTree(row.getPayload()).get("eventType").asText()).isEqualTo("ORDER_CONFIRMED");
+    }
+
+    @Test
+    void changeStatus_rejectsInvalidTransition_andWritesNothing() {
+        OrderService service = new OrderService(orderRepository, outboxRepository, new ObjectMapper());
+        Order order = existingOrder("o-1", OrderStatus.CREATED, 1);
+        when(orderRepository.findByIdForUpdate("o-1")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> service.changeStatus("o-1", OrderStatus.SHIPPED))
+                .isInstanceOf(InvalidStatusTransitionException.class);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CREATED);
+        assertThat(order.getVersion()).isEqualTo(1);
+        verify(outboxRepository, never()).save(any());
+    }
+
+    @Test
+    void changeStatus_unknownOrder_throwsNotFound() {
+        OrderService service = new OrderService(orderRepository, outboxRepository, new ObjectMapper());
+        when(orderRepository.findByIdForUpdate("missing")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.changeStatus("missing", OrderStatus.CONFIRMED))
+                .isInstanceOf(OrderNotFoundException.class);
         verify(outboxRepository, never()).save(any());
     }
 

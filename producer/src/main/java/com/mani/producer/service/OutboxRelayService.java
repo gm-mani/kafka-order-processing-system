@@ -6,7 +6,8 @@ import com.mani.kafka.avro.OrderCreatedEvent;
 import com.mani.producer.config.KafkaTopicConfig;
 import com.mani.producer.entity.OutboxEvent;
 import com.mani.producer.entity.OutboxStatus;
-import com.mani.producer.model.OrderCreatedPayload;
+import com.mani.kafka.avro.OrderEventType;
+import com.mani.producer.model.OrderEventPayload;
 import com.mani.producer.repository.OutboxRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.common.errors.RetriableException;
@@ -116,13 +117,17 @@ public class OutboxRelayService {
     }
 
     private OrderCreatedEvent toAvro(OutboxEvent row) throws JsonProcessingException {
-        OrderCreatedPayload payload = objectMapper.readValue(row.getPayload(), OrderCreatedPayload.class);
+        OrderEventPayload payload = objectMapper.readValue(row.getPayload(), OrderEventPayload.class);
         return OrderCreatedEvent.newBuilder()
                 .setEventId(payload.eventId())
                 .setOrderId(payload.orderId())
                 .setProductName(payload.productName())
                 .setPrice(payload.price())
                 .setCurrency(payload.currency() != null ? payload.currency() : "INR")
+                .setEventType(payload.eventType() != null
+                        ? OrderEventType.valueOf(payload.eventType())
+                        : OrderEventType.ORDER_CREATED)
+                .setVersion(payload.version() != null ? payload.version() : 1L)
                 .build();
     }
 }

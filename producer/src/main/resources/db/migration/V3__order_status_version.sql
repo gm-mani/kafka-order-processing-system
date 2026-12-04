@@ -1,0 +1,6 @@
+ALTER TABLE orders
+    ADD COLUMN version BIGINT NOT NULL DEFAULT 1;
+
+ALTER TABLE orders
+    ADD CONSTRAINT chk_orders_status
+        CHECK (status IN ('CREATED', 'CONFIRMED', 'SHIPPED', 'CANCELLED'));

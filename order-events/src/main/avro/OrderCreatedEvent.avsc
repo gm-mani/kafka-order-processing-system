@@ -3,10 +3,45 @@
   "name": "OrderCreatedEvent",
   "namespace": "com.mani.kafka.avro",
   "fields": [
-    { "name": "eventId",     "type": "string" },
-    { "name": "orderId",     "type": "string" },
-    { "name": "productName", "type": "string" },
-    { "name": "price",       "type": "string" },
-    { "name": "currency",    "type": "string", "default": "INR" }
+    {
+      "name": "eventId",
+      "type": "string"
+    },
+    {
+      "name": "orderId",
+      "type": "string"
+    },
+    {
+      "name": "productName",
+      "type": "string"
+    },
+    {
+      "name": "price",
+      "type": "string"
+    },
+    {
+      "name": "currency",
+      "type": "string",
+      "default": "INR"
+    },
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "OrderEventType",
+        "symbols": [
+          "ORDER_CREATED",
+          "ORDER_CONFIRMED",
+          "ORDER_SHIPPED",
+          "ORDER_CANCELLED"
+        ]
+      },
+      "default": "ORDER_CREATED"
+    },
+    {
+      "name": "version",
+      "type": "long",
+      "default": 1
+    }
   ]
 }
