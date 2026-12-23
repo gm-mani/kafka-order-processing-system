@@ -3,18 +3,15 @@ package com.mani.producer.controller;
 
 import com.mani.producer.entity.Order;
 import com.mani.producer.model.OrderRequest;
+import com.mani.producer.model.OrderResponse;
 import com.mani.producer.model.OrderStatusResponse;
 import com.mani.producer.model.StatusChangeRequest;
+import com.mani.producer.service.OrderQueryService;
 import com.mani.producer.service.OrderService;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PatchMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api")
@@ -22,9 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class KafkaProducer {
 
     private final OrderService orderService;
+    private final OrderQueryService orderQueryService;
 
-    public KafkaProducer(OrderService orderService) {
+    public KafkaProducer(OrderService orderService, OrderQueryService orderQueryService) {
         this.orderService = orderService;
+        this.orderQueryService = orderQueryService;
     }
 
     @PostMapping("/createOrder")
@@ -45,6 +44,11 @@ public class KafkaProducer {
         log.info("Status change requested for order {}: {}", orderId, request.status());
         Order order = orderService.changeStatus(orderId, request.status());
         return ResponseEntity.ok(new OrderStatusResponse(order.getOrderId(), order.getStatus(), order.getVersion()));
+    }
+
+    @GetMapping("/orders/{orderId}")
+    public ResponseEntity<OrderResponse> getOrder(@PathVariable String orderId) {
+        return ResponseEntity.ok(orderQueryService.getOrder(orderId));
     }
 
 }
